@@ -1,0 +1,420 @@
+from __future__ import annotations
+import os, time, datetime as dt, json
+from pathlib import Path
+from io import BytesIO
+import streamlit as st
+from gafi import __version__
+from gafi.domain import *
+from gafi.storage import SQLiteStore,SheetsStore,save_request,save_user,Conflict,StorageError
+from gafi.auth import hash_password,verify_password
+from gafi.excel import template,read_workers
+from gafi.templates import BASE,plan,bundle
+
+st.set_page_config(page_title="تراخيص عمل الأجانب",page_icon="📄",layout="wide",initial_sidebar_state="expanded")
+st.markdown("""<style>
+html,body,[data-testid="stAppViewContainer"],[data-testid="stSidebar"]{direction:rtl;text-align:right;font-family:Tahoma,Arial,sans-serif}
+[data-testid="stAppViewContainer"]{background:#f5f8fa;color:#193143}
+[data-testid="stSidebar"]{background:#ebf2f4}
+[data-testid="stMarkdownContainer"],[data-testid="stWidgetLabel"]{direction:rtl;text-align:right}
+[data-testid="stTextInput"] input,[data-testid="stTextArea"] textarea{text-align:right;direction:rtl}
+[data-testid="stVerticalBlockBorderWrapper"]{border-color:#dce7ea;border-radius:13px;background:#fff;}
+.stButton>button,.stDownloadButton>button{border-radius:9px;font-weight:600}
+h1,h2,h3{font-family:Tahoma,Arial,sans-serif;letter-spacing:0!important}
+[data-testid="stMetric"]{background:white;border:1px solid #dce7ea;border-radius:12px;padding:12px}
+[data-testid="stMetricValue"]{direction:ltr;text-align:right}
+[data-testid="stCaptionContainer"]{color:#657984}
+</style>""",unsafe_allow_html=True)
+
+# Streamlit emits a visible missing-secrets warning even when caught; avoid reading
+# secrets in a normal, unconfigured local demo.
+secret_paths=[Path(p).expanduser() for p in st.get_option("secrets.files")]
+try: cfg=dict(st.secrets.get("app",{})) if any(p.exists() for p in secret_paths) else {}
+except Exception:cfg={}
+mode=str(cfg.get("mode",os.environ.get("GAFI_MODE","demo"))).lower()
+if mode not in ("demo","google"):st.error("وضع التشغيل غير صحيح: demo أو google.");st.stop()
+@st.cache_resource
+def make_store(mode,url,secret):
+    return SheetsStore(url,secret) if mode=="google" else SQLiteStore(Path(__file__).parent/".local"/"pilot.sqlite3")
+try: repo=make_store(mode,cfg.get("gateway_url",""),cfg.get("gateway_secret",""))
+except StorageError as e:st.error(str(e));st.stop()
+ss=st.session_state
+def data(force=False):
+    if force or "cached_data" not in ss or time.time()-ss.get("cache_time",0)>12:
+        ss.cached_data=repo.snapshot();ss.cache_time=time.time()
+    return ss.cached_data
+def invalidate():ss.pop("cached_data",None);ss.pop("cache_time",None)
+def bootstrap():
+    snap=data()
+    if snap["Users"]:return
+    if mode=="google":
+        h=str(cfg.get("admin_password_hash",""))
+        if not h.startswith("pbkdf2_sha256$"):raise StorageError("اضبط admin_password_hash في الإعدادات لأول تشغيل.")
+        uname=str(cfg.get("admin_username","admin"));name=str(cfg.get("admin_name","مدير النظام"))
+    else:uname="admin";name="مدير تجريبي";h=hash_password("Demo-2027!")
+    admin=dict(id=stable("user",uname),username=uname,display_name=name,role="admin",password_hash=h,active="1",updated_at=stamp())
+    try:save_user(repo,admin,admin)
+    except Conflict:pass
+    invalidate()
+try:bootstrap()
+except Exception as e:st.error("تعذر تهيئة قاعدة البيانات: "+str(e));st.stop()
+def logout():
+    for k in list(ss.keys()):del ss[k]
+    st.rerun()
+def login():
+    st.title("نظام إدارة تراخيص عمل الأجانب")
+    st.caption("نسخة اختبار ومراجعة — "+__version__)
+    if mode=="demo":st.info("قاعدة محلية تجريبية فقط. اسم المستخدم: admin — كلمة المرور: Demo-2027!")
+    if time.time()<ss.get("login_block_until",0):st.warning("محاولات كثيرة؛ انتظر دقيقة ثم أعد المحاولة.");return
+    a,b,c=st.columns([1,2,1])
+    with b:
+        with st.form("login"):
+            username=st.text_input("اسم المستخدم")
+            password=st.text_input("كلمة المرور",type="password")
+            ok=st.form_submit_button("تسجيل الدخول",type="primary",use_container_width=True)
+        if ok:
+            try:u=next((u for u in data(True)["Users"] if u["username"].lower()==username.strip().lower() and u["active"]=="1"),None)
+            except Exception:st.error("تعذر الوصول للقاعدة.");return
+            if u and verify_password(password,u["password_hash"]):
+                ss.user={k:u[k] for k in ("id","username","display_name","role")};ss.page="home";ss.epoch=0;ss.login_attempts=0;st.rerun()
+            else:
+                ss.login_attempts=ss.get("login_attempts",0)+1
+                if ss.login_attempts>=5:ss.login_block_until=time.time()+60;ss.login_attempts=0
+                st.error("اسم المستخدم أو كلمة المرور غير صحيح.")
+if "user" not in ss:login();st.stop()
+user=ss.user
+try:
+    current=next((u for u in data()["Users"] if u["id"]==user["id"] and u["active"]=="1"),None)
+    if not current:logout()
+except Exception as e:st.error("تعذر الوصول لقاعدة البيانات: "+str(e));st.stop()
+user["role"]=current["role"]
+user["display_name"]=current["display_name"]
+def go(page):ss.page=page;st.rerun()
+def new(d=None):
+    ss.draft=d or new_request(user);ss.epoch=ss.get("epoch",0)+1;ss.step=0;ss.pop("pending_save",None);ss.page="new";st.rerun()
+def load_request(row):new(json.loads(row["payload_json"]))
+def k(name):return f"v{ss.epoch}_{name}"
+def text(obj,field,caption,prefix="",help=None):
+    obj[field]=st.text_input(caption,value=str(obj.get(field,"") or ""),key=k(prefix+field),help=help);return obj[field]
+def select(obj,field,caption,options,prefix="",display=None,help=None):
+    val=obj.get(field,"");options=list(options)
+    if val not in options:val=options[0]
+    obj[field]=st.selectbox(caption,options,index=options.index(val),key=k(prefix+field),format_func=display or (lambda x:x or "اختر"),help=help)
+    return obj[field]
+def dt_field(obj,field,caption,prefix=""):
+    v=st.date_input(caption,value=date(obj.get(field)),key=k(prefix+field),format="DD/MM/YYYY")
+    obj[field]=v.isoformat() if v else "";return obj[field]
+def yn(obj,field,caption,prefix=""):return select(obj,field,caption,YESNO,prefix)
+def message(s):ss.flash=s
+def save(d,status=None):
+    if not d["company"].get("name","").strip():st.warning("سجل اسم الشركة قبل حفظ الطلب.");return False
+    if not date(d.get("request_date")):st.error("تاريخ الطلب غير صحيح.");return False
+    if status:d["status"]=status
+    # Reuse the SAME operation identifier in case of timeout; server commits idempotently.
+    pending=ss.get("pending_save")
+    if not pending or pending["id"]!=d["id"]:
+        pending={"id":d["id"],"op":uid(),"payload":json.dumps(d,ensure_ascii=False,sort_keys=True)};ss.pending_save=pending
+    elif pending["payload"]!=json.dumps(d,ensure_ascii=False,sort_keys=True):
+        st.error("نتيجة الحفظ السابق غير مؤكدة. أعد فتح الطلب من الأرشيف قبل تغيير بياناته أو أعد نفس عملية الحفظ.");return False
+    try:
+        result=save_request(repo,d,user,pending["op"]);ss.draft=result;ss.pop("pending_save",None);invalidate();message("تم الحفظ بنجاح: "+result["request_no"]);return True
+    except Conflict as e:st.error(str(e));ss.pop("pending_save",None);return False
+    except Exception as e:st.error(str(e));return False
+def show_rows(rows):
+    if not rows:st.info("لا توجد طلبات.");return
+    st.dataframe([{"رقم الطلب":r["request_no"],"الشركة":r["company_name"],"القانون":r["law"],"الخدمة":SERVICES.get(r["law"],{}).get(r["service"],r["service"]),"الحالة":r["status"],"الموظف":r["employee_name"],"التاريخ":r["request_date"]} for r in rows],use_container_width=True,hide_index=True)
+def records_page(only_drafts=False):
+    st.title("استكمال طلب سابق" if only_drafts else "البحث والأرشيف")
+    q=st.text_input("البحث باسم الشركة أو رقم الطلب أو اسم الأجنبي أو رقم جواز السفر")
+    if st.button("تحديث القائمة"):invalidate();st.rerun()
+    snap=data(); rows=[r for r in snap["Requests"] if not only_drafts or r["status"]=="مسودة"]
+    if q.strip():
+        query=norm(q);person_ids={p["request_id"] for p in snap["Request_Persons"] if p["is_active"]=="1" and query in norm(p["name"]+" "+p["passport"])}
+        rows=[r for r in rows if query in norm(r["company_name"]+" "+r["request_no"]) or r["id"] in person_ids]
+    rows.sort(key=lambda r:r["updated_at"],reverse=True);show_rows(rows)
+    if rows:
+        sel=st.selectbox("اختر الطلب",rows,format_func=lambda r:f'{r["request_no"]} — {r["company_name"]}')
+        if st.button("فتح الطلب",type="primary"):load_request(sel)
+def home():
+    st.title("أهلًا بك، "+user["display_name"])
+    st.caption("إدارة الطلب، متابعة إجراءات الأجانب، وتجهيز الخطابات من القوالب.")
+    r=data()["Requests"]
+    a,b,c=st.columns(3)
+    a.metric("إجمالي الطلبات",len(r));b.metric("مسودات",sum(x["status"]=="مسودة" for x in r));c.metric("تم إعداد المستندات",sum(x["status"]=="تم إعداد المستندات" for x in r))
+    with st.container(border=True):
+        a,b,c=st.columns(3)
+        if a.button("＋ تسجيل طلب جديد",type="primary",use_container_width=True):new()
+        if b.button("استكمال طلب سابق",use_container_width=True):go("continue")
+        if c.button("متابعة المهل",use_container_width=True):go("deadlines")
+    st.subheader("آخر الطلبات")
+    show_rows(sorted(r,key=lambda x:x["updated_at"],reverse=True)[:10])
+def screen_service(d):
+    st.subheader("القانون والخدمة")
+    law=st.radio("اختر القانون",["159","72"],index=["159","72"].index(d["law"]),format_func=lambda x:"قانون 159 لسنة 1981" if x=="159" else "قانون الاستثمار (72 / 8)",horizontal=True,key=k("law"))
+    if law!=d["law"]:
+        d["law"]=law;d["service"]=next(iter(SERVICES[law]));d["company"]["id"]="";d["company"]["shape"]="";d["term"]="12"
+        for p in d["people"]:p["job"]=""
+    options=list(SERVICES[law]);s=st.radio("الخدمة المطلوبة",options,index=options.index(d["service"]) if d["service"] in options else 0,format_func=lambda x:SERVICES[law][x],key=k("service_"+law))
+    if s!=d["service"]:
+        d["service"]=s;d["term"]="6" if s=="proceed" or s=="extend" else "12"
+        if not requires_address(d):d["company"]["address"]=""
+        if not is_ns(d):d["company"]["activity"]=""
+    if is_ns(d):st.warning("متاح تسجيل ومراجعة الطلب وحساب الوزن النسبي. إصدار الخطاب ينتظر القالب الرسمي.")
+def screen_company(d):
+    c=d["company"];st.subheader("بيانات الشركة والطلب")
+    existing=[r for r in data()["Companies"] if r["law"]==d["law"]]
+    if existing:
+        row=st.selectbox("استرجاع شركة مسجلة (اختياري)",[None]+existing,format_func=lambda r:r["name"] if r else "شركة جديدة",key=k("company_lookup"))
+        if row and st.button("استرجاع بيانات الشركة",key=k("lookup_btn")):
+            for key in c:c[key]=row.get(key,"")
+            ss.epoch+=1;st.rerun()
+    old=c.get("name","")
+    text(c,"name","اسم الشركة")
+    if norm(old)!=norm(c["name"]) and old:c["id"]=""
+    a,b=st.columns(2)
+    with a:dt_field(d,"request_date","تاريخ تقديم الطلب")
+    with b:
+        prev=c.get("shape");select(c,"shape","الشكل القانوني",[""]+list(SHAPES_159 if d["law"]=="159" else SHAPES_72),prefix="company_"+d["law"]+"_")
+        if prev!=c["shape"] and (d["law"]=="159" or is_ns(d)):
+            for p in d["people"]:
+                if p.get("job") not in roles(d):p["job"]=""
+    if d["law"]=="159" and c["shape"]=="شخص واحد":select(c,"owner_type","نوع مالك الشركة",["","طبيعي","اعتباري"])
+    dt_field(c,"founded","تاريخ تأسيس الشركة")
+    if d["law"]=="72":select(c,"system","نظام الشركة",list(SYSTEMS),display=lambda x:SYSTEMS[x])
+    if requires_address(d):text(c,"address","عنوان الشركة / موقع ممارسة النشاط")
+    if is_ns(d):text(c,"activity","نشاط الشركة تفصيليًا")
+def screen_people(d):
+    st.subheader("بيانات الأجانب");st.caption("الاسم والجنسية والوظيفة أو الصفة ورقم جواز السفر.")
+    if d["law"]=="72":
+        with st.expander("رفع كشف Excel",expanded=False):
+            st.download_button("تنزيل قالب Excel",template(),"foreign_workers_template.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",key=k("excel_template"))
+            f=st.file_uploader("اختر الملف",type=["xlsx"],key=k("excel"))
+            if f and st.button("قراءة واستبدال جدول الأجانب من الملف",key=k("excel_apply")):
+                try:d["people"]=read_workers(BytesIO(f.getvalue()));ss.epoch+=1;st.rerun()
+                except Exception as e:st.error(str(e))
+    n=len(clean_persons(d));st.caption(f"عدد السجلات المدخلة: {n}")
+    if st.button("＋ إضافة أجنبي",key=k("add_person")):d["people"].append(empty_person());st.rerun()
+    for i,p in enumerate(d["people"]):
+        prefix="p_"+p["id"]+"_"
+        with st.expander(f"{i+1}. {p.get('name') or 'أجنبي جديد'}",expanded=(len(d["people"])<=2 or i==len(d["people"])-1)):
+            a,b=st.columns(2)
+            with a:text(p,"name","الاسم طبقًا لجواز السفر",prefix)
+            with b:text(p,"nationality","الجنسية",prefix,help="اكتب الجنسية كما وردت في الجواز.")
+            a,b=st.columns(2)
+            with a:
+                if d["law"]=="159" or is_ns(d):select(p,"job","الصفة",[""]+roles(d),prefix+d["company"]["shape"]+"_")
+                else:text(p,"job","الوظيفة",prefix)
+            with b:text(p,"passport","رقم جواز السفر",prefix)
+            if is_recruit(d) and len(d["people"])==1:text(p,"arabic_name","الاسم بالعربية (إن لزم)",prefix)
+            if is_ns(d):dt_field(p,"passport_expiry","انتهاء جواز السفر",prefix)
+            if is_renew(d):
+                a,b=st.columns(2)
+                with a:text(p,"previous_license","رقم ترخيص العمل السابق",prefix)
+                with b:dt_field(p,"previous_expiry","تاريخ انتهاء الترخيص",prefix)
+            if st.button("حذف السجل",key=k(prefix+"delete")):
+                d["people"].pop(i)
+                if not d["people"]:d["people"]=[empty_person()]
+                st.rerun()
+    if len(d["people"])>1:st.dataframe([{"الاسم":p["name"],"الجنسية":p["nationality"],"الوظيفة":p["job"],"الجواز":p["passport"]} for p in d["people"]],hide_index=True,use_container_width=True)
+def wage_fields(d,with_wages=True):
+    a,b=st.columns(2)
+    with a:text(d,"egy","عدد العمالة المصرية المؤمن عليها")
+    with b:text(d,"foreign","عدد العمالة الأجنبية (من واقع الكشف)")
+    if with_wages:
+        a,b=st.columns(2)
+        with a:text(d,"egy_pay","أجور العمالة المصرية")
+        with b:text(d,"foreign_pay","أجور العمالة الأجنبية")
+    v=labor_result(d);a,b=st.columns(2)
+    a.metric("إجمالي العمالة",str(v["total_people"]) if v["total_people"] is not None else "—")
+    b.metric("نسبة العمالة الأجنبية",f'{v["foreign_pct"]:.2f}%' if v["foreign_pct"] is not None else "—")
+    if with_wages:
+        a,b=st.columns(2);a.metric("إجمالي الأجور",str(v["total_pay"]) if v["total_pay"] is not None else "—");b.metric("نسبة أجور الأجانب",f'{v["pay_pct"]:.2f}%' if v["pay_pct"] is not None else "—")
+    st.caption("النسب محسوبة من إجمالي المصريين والأجانب. راجع ما إذا كان الكشف يتضمن طالبي الترخيص.")
+def per_person_checks(d):
+    s=d["service"]
+    for i,p in enumerate(clean_persons(d)):
+        prefix="check_"+p["id"]+"_"
+        with st.expander(f"{i+1}. {p['name']} — مراجعة الفرد",expanded=len(clean_persons(d))==1):
+            if d["law"]=="159" or s in ("proceed","extend","extract","ns_extract","ns_renew"):
+                select(p,"security","الموقف الأمني (الاستعلام خارج البرنامج)",SECURITY,prefix)
+                if p["security"] in ("رقم صادر","موافقة نهائية"):
+                    text(p,"security_ref","الرقم / المرجع الأمني",prefix)
+                    dt_field(p,"security_date","تاريخ ورود النتيجة",prefix)
+            if d["law"]=="159" and ("فلسطين" in p["nationality"] or "عراق" in p["nationality"]):
+                yn(p,"annual","استيفاء لجنة الموقف التنفيذي السنوية والموافقة الأمنية؟",prefix)
+            if d["law"]=="72" and s in ("proceed","extend"):
+                dt_field(p,"first_start","تاريخ بداية المهلة الأولى",prefix)
+                if s=="extend":yn(p,"prior_extended","هل سبق مد المهلة في الدورة الحالية؟",prefix)
+                dd=deadline(p,s)
+                if dd["end"]:st.info("بداية المرحلة: "+dd["start"]+" — نهايتها: "+dd["end"])
+            if is_ns(d):
+                yn(p,"ownership_clear","إثبات عدم المساهمة/الشراكة أو تمثيل شخصية اعتبارية؟",prefix)
+                yn(p,"management_right","إثبات حق الإدارة والتوقيع؟",prefix)
+            if d["law"]=="72" and not is_ns(d) and any(x in norm(p["nationality"]) for x in ["باكستان","هند","سريلانكا","فلبين","بنغلاديش","بنجلاديش","اندونيس","ميانمار","نيبال","تايلاند"]):
+                yn(p,"experience","شهادة خبرة موثقة؟",prefix)
+                if not any(x in norm(p["nationality"]) for x in ["نيبال","تايلاند"]):yn(p,"contract","عقد عمل موثق؟",prefix)
+            if d["law"]=="72" and not is_ns(d) and any(x in p["job"] for x in ["طبيب","تمريض","مهندس","طيار","مدرب","مدرس"]):yn(p,"profession_approval","موافقة جهة مزاولة المهنة عند اللزوم؟",prefix)
+def screen_checks(d):
+    st.subheader("مراجعة الضوابط")
+    s=d["service"];c=d["company"]
+    if d["law"]=="159":
+        a,b=st.columns(2)
+        with a:text(d,"capital","رأس المال المسدد")
+        with b:select(d,"capital_currency","عملة رأس المال",["USD","EGP"],display=lambda x:"دولار أمريكي" if x=="USD" else "جنيه مصري")
+        if d["capital_currency"]=="EGP":text(d,"fx_egp_per_usd","سعر الصرف المعتمد جنيه / دولار")
+        text(d,"used_permits","عدد التراخيص الحالية")
+        limit=cap159(d);used=num(d.get("used_permits"));a,b=st.columns(2);a.metric("الحد الأقصى المبدئي","—" if limit is None else limit);b.metric("المتبقي","—" if limit is None or used is None else int(max(0,limit-used)))
+        f=date(c.get("founded"));r=date(d["request_date"])
+        if f and r and date(add_months(f,12))<r:select(d,"executive","الموقف التنفيذي للشركة",["","لجنة موقف تنفيذي","مستندات جدية","غير مستوفى"])
+        select(d,"term","مدة التوصية (بالأشهر)",["3","6","12"])
+    elif is_ns(d):
+        st.markdown("**شروط غير المساهمين والوزن النسبي**")
+        select(d,"term","مدة التوصية",["12","36"],display=lambda x:"سنة واحدة" if x=="12" else "ثلاث سنوات")
+        a,b=st.columns(2)
+        with a:text(d,"capital_egp","رأس المال المسدد المعادل بالجنيه المصري")
+        with b:text(d,"used_permits","عدد الحاصلين على تراخيص عمل بالشركة")
+        if d["term"]=="36":text(d,"capital_usd","رأس المال المسدد أو المؤدى المعادل بالدولار")
+        select(d,"capital_evidence","إثبات رأس المال",["","المبالغ المؤداة بالسجل التجاري","شهادة إيداع بنكي","شهادة قطاع الأداء الاقتصادي"])
+        if d["term"]=="12":wage_fields(d,False)
+        else:text(d,"egy","عدد العمالة المصرية المؤمن عليها")
+        select(d,"weight_activity","تصنيف النشاط من القائمة المعتمدة",[""]+ACTIVITIES)
+        select(d,"weight_location","تصنيف موقع ممارسة النشاط من الخريطة",[""]+LOCATIONS)
+        w=ns_weight(d);a,b,c1,c2=st.columns(4)
+        for col,name,key in [(a,"رأس المال","capital"),(b,"العمالة","workers"),(c1,"النشاط","activity"),(c2,"الموقع","location")]:col.metric(name,"—" if w[key] is None else f"{w[key]}%")
+        st.metric("إجمالي الوزن النسبي","—" if w["total"] is None else f"{w['total']}%")
+        st.caption("فئة 100–500 عامل = 20% وفق الجدول التفصيلي وكود Excel الأصلي؛ قيد الاعتماد النهائي.")
+        if d["term"]=="36":st.metric("الحد المبدئي لاستحقاق ثلاث سنوات","—" if ns_three_limit(d) is None else ns_three_limit(d))
+        select(d,"executive","إثبات الجدية",["","لجنة موقف تنفيذي","لجنة بدء نشاط","غير مستوفى"])
+        dt_field(d,"last_committee","تاريخ آخر لجنة معاينة")
+        if d["company"]["shape"]=="مساهمة":dt_field(d,"board_end","انتهاء مدة مجلس الإدارة")
+        with st.expander("المستندات الإضافية (للمراجعة)"):
+            dt_field(d,"social_date","تاريخ برنت التأمينات");dt_field(d,"company_end","انتهاء مدة الشركة");dt_field(d,"register_date","تاريخ إصدار مستخرج السجل");dt_field(d,"register_renewal","تاريخ تجديد السجل");text(d,"possession","سند الحيازة ومدته")
+    else:
+        if s in ("recruit","recruit_fixed","extract","renew"):
+            yn(d,"started","هل بدأت الشركة النشاط؟");yn(d,"social","هل يوجد بيان تأمينات؟");yn(d,"wages","هل يوجد كشف العمالة والأجور؟")
+            if d["started"]=="لا":yn(d,"executive","هل توجد لجنة موقف تنفيذي؟")
+            wage_fields(d)
+        if s=="recruit_fixed":
+            dt_field(d,"duration_start","بداية مدة الاستقدام");dt_field(d,"duration_end","نهاية مدة الاستقدام")
+        if s in ("proceed","extend"):
+            yn(d,"recruit_approval","موافقة الاستقدام؟");yn(d,"exempt","إعفاء من الاستقدام؟");yn(d,"security_proof","إثبات تقديم الاستعلام الأمني؟")
+            st.info("السير: 6 أشهر. مد المهلة: 6 أشهر أخرى فقط، ثم إعادة الدورة كاملة عند استمرار عدم ورود الرد.")
+        d["term"]="6" if s in ("proceed","extend") else "12"
+    per_person_checks(d)
+def screen_review(d):
+    st.subheader("معاينة الطلب والمستندات")
+    a,b,c=st.columns(3);a.metric("القانون",d["law"]);b.metric("عدد الأجانب",len(clean_persons(d)));c.metric("مراجعة الطلب",d["status"])
+    st.write("**الشركة:**",d["company"]["name"]);st.write("**الخدمة:**",label(d))
+    st.dataframe([{"الاسم":p["name"],"الجنسية":p["nationality"],"الصفة / الوظيفة":p["job"],"رقم الجواز":p["passport"],"الأمن":p["security"]} for p in clean_persons(d)],hide_index=True,use_container_width=True)
+    err,warn=review(d)
+    for x in err:st.error(x)
+    for x in warn:st.warning(x)
+    if not err:st.success("اجتاز الطلب قواعد المراجعة المبرمجة مبدئيًا.")
+    select(d,"status","حالة الطلب",STATUS,prefix="review_")
+    d["notes"]=st.text_area("ملاحظات الموظف",value=d.get("notes",""),key=k("notes"))
+    st.markdown("**القوالب المرتبطة**")
+    entries=plan(d)
+    for file,ps in entries:
+        if (BASE/file).is_file():st.write("✓",file,"—",len(ps),"مستفيد")
+        else:st.warning("قالب قيد الاستكمال: "+file)
+    if not entries:st.info("القالب يحدد عند استكمال البيانات.")
+    missing=not entries or any(not (BASE/f).is_file() for f,_ in entries)
+    if st.button("حفظ الطلب",type="primary",key=k("save_review")):
+        if save(d):st.rerun()
+    if not err and not missing:
+        if not d["request_no"]:st.info("احفظ الطلب أولًا لتخصيص الرقم التلقائي.")
+        else:
+            if st.button("تجهيز نسخة Word التجريبية",key=k("generate")):
+                # Render before marking prepared, so a broken template cannot mark a request complete.
+                try:
+                    generated=bundle(d,str(cfg.get("signer_name","")))
+                except Exception as e:st.error("تعذر توليد المستند: "+str(e))
+                else:
+                    if save(d,"تم إعداد المستندات"):
+                        ss.document_bytes=generated;ss.document_id=ss.draft["id"];ss.document_revision=ss.draft["revision"];ss.document_snapshot=json.dumps(ss.draft,ensure_ascii=False,sort_keys=True);ss.pop(k("review_status"),None);st.rerun()
+            if ss.get("document_id")==d["id"] and ss.get("document_revision")==d["revision"] and ss.get("document_snapshot")==json.dumps(d,ensure_ascii=False,sort_keys=True):
+                st.download_button("تنزيل مستندات Word",ss.document_bytes,f'{d["request_no"]}_Word_PILOT.zip',mime="application/zip",key=k("download_word"))
+    elif missing:st.caption("يبقى الحفظ متاحًا؛ إصدار المستندات محجوب حتى وصول القالب.")
+def wizard():
+    if "draft" not in ss:new()
+    d=ss.draft
+    st.title("تسجيل / استكمال طلب")
+    a,b,c=st.columns(3);a.caption("رقم الطلب");a.write(d["request_no"] or "يخصص تلقائيًا عند الحفظ");b.caption("الموظف");b.write(d["employee_name"]);c.caption("الخدمة الحالية");c.write(label(d))
+    steps=["القانون والخدمة","بيانات الشركة","بيانات الأجانب","مراجعة الضوابط","المعاينة والإصدار"]
+    st.progress((ss.step+1)/5,text=f"الخطوة {ss.step+1} من 5 — {steps[ss.step]}")
+    with st.container(border=True):
+        [screen_service,screen_company,screen_people,screen_checks,screen_review][ss.step](d)
+    a,b,c=st.columns([1,1,1])
+    if ss.step>0 and a.button("السابق",key=k("back"),use_container_width=True):ss.step-=1;st.rerun()
+    if ss.step in (1,2,3) and b.button("حفظ مسودة",key=k("draft_save"),use_container_width=True):
+        if save(d,"مسودة"):st.rerun()
+    if ss.step<4 and c.button("التالي",type="primary",key=k("next"),use_container_width=True):
+        if ss.step==1:
+            if not d["company"]["name"].strip():st.error("أدخل اسم الشركة.");return
+            if not d["company"]["shape"]:st.error("اختر الشكل القانوني.");return
+            if requires_address(d) and not d["company"]["address"].strip():st.error("عنوان الشركة مطلوب لهذه الخدمة.");return
+            if is_ns(d) and not d["company"]["activity"].strip():st.error("نشاط الشركة مطلوب.");return
+        if ss.step==2:
+            errs=basic_errors(d)
+            if errs:
+                for e in errs:st.error(e)
+                return
+        ss.step+=1;st.rerun()
+def deadlines_page():
+    st.title("متابعة المهل والاستعلامات")
+    snap=data();requests={r["id"]:r for r in snap["Requests"]};persons={r["id"]:r for r in snap["Request_Persons"]}
+    latest={}
+    for r in snap["Deadlines"]:
+        if r["is_active"]!="1" or not r["end"]:continue
+        # Keep one latest stage per worker/cycle.
+        prior=latest.get(r["cycle_id"])
+        if prior is None or int(r["stage"])>int(prior["stage"]):latest[r["cycle_id"]]=r
+    if not latest:st.info("لم تسجل مهل بعد.");return
+    for r in sorted(latest.values(),key=lambda x:x["end"]):
+        req=requests.get(r["request_id"]);p=persons.get(r["request_person_id"])
+        if not req or not p:continue
+        expired=r["end"]<=today();approved=r["security_status"]=="موافقة نهائية"
+        state="وردت الموافقة" if approved else ("انتهت — إعادة الدورة" if expired and r["stage"]=="2" else "انتهت — إمكانية المد" if expired else "مهلة سارية")
+        with st.container(border=True):
+            st.write(f"**{p['name']} — {req['company_name']}**")
+            st.caption(f"{req['request_no']} — المرحلة {r['stage']} — بداية {r['start']} — نهاية {r['end']} — {state}")
+            a,b=st.columns(2)
+            if a.button("فتح الطلب",key="dl_"+r["id"]):load_request(req)
+            if expired and not approved and r["stage"]=="1" and b.button("بدء طلب مد مهلة",key="ext_"+r["id"]):
+                old=json.loads(req["payload_json"]);nd=new_request(user);nd["law"]="72";nd["service"]="extend";nd["term"]="6";nd["company"]=old["company"].copy();nd["related_request_id"]=req["id"]
+                original=next((q for q in old["people"] if req["id"]+":"+q["id"]==r["request_person_id"]),None)
+                pp=(original or empty_person()).copy();pp.update(id=uid(),first_start=r["first_start"],cycle_id=r["cycle_id"],prior_extended="لا",security="لم يرد")
+                nd["people"]=[pp];new(nd)
+def users_page():
+    if user["role"]!="admin":st.error("غير مصرح.");return
+    st.title("إدارة الموظفين")
+    us=data()["Users"];st.dataframe([{"المستخدم":u["username"],"الاسم":u["display_name"],"الصلاحية":u["role"],"نشط":u["active"]=="1"} for u in us],hide_index=True,use_container_width=True)
+    with st.form("add_user"):
+        username=st.text_input("اسم المستخدم الجديد");name=st.text_input("اسم الموظف");role=st.selectbox("الصلاحية",["employee","admin"]);pwd=st.text_input("كلمة المرور (8 أحرف على الأقل)",type="password")
+        if st.form_submit_button("إضافة حساب"):
+            if not username.strip() or not name.strip() or len(pwd)<8:st.error("استكمل البيانات.")
+            else:
+                try:save_user(repo,dict(id=uid(),username=username.strip(),display_name=name.strip(),role=role,password_hash=hash_password(pwd),active="1",updated_at=stamp()),user);invalidate();message("تمت إضافة الحساب.");st.rerun()
+                except Exception as e:st.error(str(e))
+    with st.form("update_user"):
+        u=st.selectbox("تعديل حساب",us,format_func=lambda x:x["display_name"]+" — "+x["username"]);active=st.checkbox("تفعيل الحساب",value=True);newpass=st.text_input("كلمة مرور جديدة (اختياري)",type="password")
+        if st.form_submit_button("حفظ التعديل"):
+            if u["id"]==user["id"] and not active:st.error("لا يمكنك تعطيل حسابك الحالي.")
+            elif newpass and len(newpass)<8:st.error("كلمة المرور قصيرة.")
+            else:
+                patch={**u,"active":"1" if active else "0","updated_at":stamp()}
+                if newpass:patch["password_hash"]=hash_password(newpass)
+                try:save_user(repo,patch,user);invalidate();message("تم تعديل الحساب.");st.rerun()
+                except Exception as e:st.error(str(e))
+with st.sidebar:
+    st.header("تراخيص العمل")
+    st.caption(f"{user['display_name']} — {__version__}")
+    st.caption("Google Sheets" if mode=="google" else "قاعدة SQLite محلية تجريبية")
+    for pg,caption in [("home","الرئيسية"),("new","تسجيل / استكمال طلب"),("continue","المسودات"),("archive","البحث والأرشيف"),("deadlines","متابعة المهل")]+([("users","إدارة الموظفين")] if user["role"]=="admin" else []):
+        if st.button(caption,key="nav_"+pg,use_container_width=True,type="primary" if ss.get("page")==pg else "secondary"):go(pg)
+    if st.button("طلب جديد مستقل",use_container_width=True,key="nav_new_fresh"):new()
+    if st.button("تسجيل خروج",use_container_width=True):logout()
+st.caption("بيئة اختبار — المستندات غير معتمدة للإصدار الرسمي. لا تستخدم بيانات حكومية فعلية على استضافة غير معتمدة.")
+if ss.get("flash"):st.success(ss.pop("flash"))
+try:
+    {"home":home,"new":wizard,"continue":lambda:records_page(True),"archive":records_page,"deadlines":deadlines_page,"users":users_page}.get(ss.get("page","home"),home)()
+except (StorageError,Conflict) as e:st.error(str(e))

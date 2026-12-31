@@ -1,0 +1,105 @@
+{
+  "Companies": [
+    "id",
+    "law",
+    "name",
+    "name_normalized",
+    "shape",
+    "owner_type",
+    "founded",
+    "system",
+    "address",
+    "activity",
+    "updated_at"
+  ],
+  "Foreigners": [
+    "id",
+    "name",
+    "arabic_name",
+    "nationality",
+    "passport",
+    "passport_expiry",
+    "updated_at"
+  ],
+  "Requests": [
+    "id",
+    "request_no",
+    "revision",
+    "law",
+    "service",
+    "company_id",
+    "company_name",
+    "request_date",
+    "employee_id",
+    "employee_name",
+    "status",
+    "requested_term",
+    "created_at",
+    "updated_at",
+    "payload_json"
+  ],
+  "Request_Persons": [
+    "id",
+    "request_id",
+    "foreigner_id",
+    "name",
+    "arabic_name",
+    "nationality",
+    "job",
+    "passport",
+    "is_active",
+    "row_order"
+  ],
+  "Security_Status": [
+    "id",
+    "request_id",
+    "request_person_id",
+    "status",
+    "reference",
+    "approval_date",
+    "annual_executive_security",
+    "is_active"
+  ],
+  "Work_Permits": [
+    "id",
+    "request_id",
+    "request_person_id",
+    "previous_license",
+    "previous_expiry",
+    "recommended_term",
+    "is_active"
+  ],
+  "Deadlines": [
+    "id",
+    "request_id",
+    "request_person_id",
+    "company_id",
+    "foreigner_id",
+    "cycle_id",
+    "stage",
+    "first_start",
+    "start",
+    "end",
+    "security_status",
+    "is_active"
+  ],
+  "Users": [
+    "id",
+    "username",
+    "display_name",
+    "role",
+    "password_hash",
+    "active",
+    "updated_at"
+  ],
+  "Audit_Log": [
+    "id",
+    "request_id",
+    "employee_id",
+    "employee_name",
+    "action",
+    "revision",
+    "timestamp",
+    "note"
+  ]
+}
