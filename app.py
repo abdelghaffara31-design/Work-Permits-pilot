@@ -156,7 +156,7 @@ try: cfg=dict(st.secrets.get("app",{})) if any(p.exists() for p in secret_paths)
 except Exception:cfg={}
 mode=str(cfg.get("mode",os.environ.get("GAFI_MODE","demo"))).lower()
 if mode not in ("demo","google"):st.error("وضع التشغيل غير صحيح: demo أو google.");st.stop()
-@st.cache_resource
+# Create a lightweight adapter directly; avoid cached-source inspection during Cloud reloads.
 def make_store(mode,url,secret):
     return SheetsStore(url,secret) if mode=="google" else SQLiteStore(Path(__file__).parent/".local"/"pilot.sqlite3")
 try: repo=make_store(mode,cfg.get("gateway_url",""),cfg.get("gateway_secret",""))
