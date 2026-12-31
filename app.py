@@ -12,17 +12,134 @@ from gafi.templates import BASE,plan,bundle
 
 st.set_page_config(page_title="تراخيص عمل الأجانب",page_icon="📄",layout="wide",initial_sidebar_state="expanded")
 st.markdown("""<style>
-html,body,[data-testid="stAppViewContainer"],[data-testid="stSidebar"]{direction:rtl;text-align:right;font-family:Tahoma,Arial,sans-serif}
-[data-testid="stAppViewContainer"]{background:#f5f8fa;color:#193143}
-[data-testid="stSidebar"]{background:#ebf2f4}
-[data-testid="stMarkdownContainer"],[data-testid="stWidgetLabel"]{direction:rtl;text-align:right}
-[data-testid="stTextInput"] input,[data-testid="stTextArea"] textarea{text-align:right;direction:rtl}
-[data-testid="stVerticalBlockBorderWrapper"]{border-color:#dce7ea;border-radius:13px;background:#fff;}
-.stButton>button,.stDownloadButton>button{border-radius:9px;font-weight:600}
-h1,h2,h3{font-family:Tahoma,Arial,sans-serif;letter-spacing:0!important}
-[data-testid="stMetric"]{background:white;border:1px solid #dce7ea;border-radius:12px;padding:12px}
-[data-testid="stMetricValue"]{direction:ltr;text-align:right}
-[data-testid="stCaptionContainer"]{color:#657984}
+/* Dark dashboard — all functional widgets remain native Streamlit controls. */
+:root {
+  color-scheme: dark;
+  --gafi-bg:#0b1323; --gafi-side:#0e1b2f; --gafi-panel:#142238;
+  --gafi-input:#101d30; --gafi-border:#30435c; --gafi-text:#eef4fb;
+  --gafi-muted:#b1c1d4; --gafi-teal:#51d8c9; --gafi-primary:#147d73;
+}
+html,body,[data-testid="stAppViewContainer"],[data-testid="stSidebar"]{
+  direction:rtl;text-align:right;font-family:"Segoe UI",Tahoma,Arial,sans-serif;
+}
+.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"]{
+  background:var(--gafi-bg)!important;color:var(--gafi-text)!important;
+}
+[data-testid="stHeader"]{background:var(--gafi-bg)!important;border-bottom:1px solid #182b42;}
+[data-testid="stToolbar"],[data-testid="stToolbar"] button,[data-testid="stSidebarCollapseButton"] button,
+[data-testid="stSidebarCollapsedControl"] button{color:var(--gafi-text)!important;}
+[data-testid="stMainBlockContainer"],.block-container{max-width:1440px;padding-top:2.3rem;padding-bottom:3rem;}
+[data-testid="stSidebar"]{
+  background:var(--gafi-side)!important;color:var(--gafi-text)!important;
+  border-inline-end:1px solid var(--gafi-border);
+}
+[data-testid="stSidebarContent"]{background:var(--gafi-side)!important;}
+[data-testid="stSidebarUserContent"]{padding:1.5rem 1.1rem!important;}
+[data-testid="stMarkdownContainer"],[data-testid="stWidgetLabel"],[data-testid="stMetricLabel"]{
+  direction:rtl;text-align:right;color:var(--gafi-text)!important;
+}
+[data-testid="stMarkdownContainer"] p,[data-testid="stWidgetLabel"] p,
+[data-testid="stMetricLabel"] p,[data-testid="stRadio"] label,
+[data-testid="stCheckbox"] label,[data-testid="stExpander"] summary{
+  color:var(--gafi-text)!important;
+}
+h1,h2,h3,h4{font-family:"Segoe UI",Tahoma,Arial,sans-serif!important;
+  letter-spacing:0!important;color:#f3f7fc!important;line-height:1.45!important;}
+h1{font-size:clamp(1.65rem,2.9vw,2.4rem)!important;font-weight:750!important;}
+h2{font-size:1.36rem!important;} h3{font-size:1.13rem!important;}
+[data-testid="stCaptionContainer"],[data-testid="stCaptionContainer"] p,
+[data-testid="stCaptionContainer"] [data-testid="stMarkdownContainer"] p{
+  color:var(--gafi-muted)!important;opacity:1!important;font-size:.86rem!important;
+}
+[data-testid="stWidgetLabel"] p{font-size:.94rem!important;font-weight:600!important;}
+/* Panels and dashboard cards */
+[data-testid="stVerticalBlockBorderWrapper"]{border-color:var(--gafi-border)!important;border-radius:14px;}
+[data-testid="stForm"],[data-testid="stExpander"] details{
+  background:var(--gafi-panel)!important;border:1px solid var(--gafi-border)!important;border-radius:13px!important;
+}
+[data-testid="stForm"]{padding:1.35rem!important;}
+[data-testid="stExpander"] summary:hover{background:#1a304a!important;}
+[data-testid="stMetric"]{
+  background:linear-gradient(155deg,#172740,#121f34)!important;
+  border:1px solid #344b66;border-top:3px solid #2fb5aa;border-radius:14px;
+  padding:17px 19px;min-height:112px;
+}
+[data-testid="stMetricLabel"] p{color:var(--gafi-muted)!important;font-weight:600!important;}
+[data-testid="stMetricValue"]{color:#f3f8ff!important;direction:ltr;text-align:right;font-weight:750!important;font-size:1.9rem!important;}
+[data-testid="stMetricValue"]>div{color:#f3f8ff!important;}
+/* Buttons: white on deep teal, pale text on slate. */
+.stButton>button,.stDownloadButton>button,[data-testid="stFormSubmitButton"] button{
+  min-height:42px;border-radius:9px!important;font-weight:650!important;
+  color:var(--gafi-text)!important;background:#1c2e46!important;
+  border:1px solid #36516f!important;transition:background .15s,border-color .15s;
+}
+.stButton>button p,.stDownloadButton>button p,[data-testid="stFormSubmitButton"] button p{color:inherit!important;}
+.stButton>button:hover,.stDownloadButton>button:hover,[data-testid="stFormSubmitButton"] button:hover{
+  background:#25415c!important;border-color:#67c8bf!important;color:#ffffff!important;
+}
+button[data-testid="stBaseButton-primary"],button[kind="primary"],
+[data-testid="stFormSubmitButton"] button[data-testid="stBaseButton-primaryFormSubmit"]{
+  background:#147d73!important;border:1px solid #21988c!important;color:#fff!important;
+}
+button[data-testid="stBaseButton-primary"]:hover,button[kind="primary"]:hover,
+[data-testid="stFormSubmitButton"] button[data-testid="stBaseButton-primaryFormSubmit"]:hover{
+  background:#11675f!important;color:#fff!important;border-color:#5bd7c7!important;
+}
+button:disabled{opacity:.56!important;cursor:not-allowed;}
+button:focus-visible,input:focus-visible,textarea:focus-visible,[role="combobox"]:focus-visible{
+  outline:2px solid var(--gafi-teal)!important;outline-offset:2px;
+}
+[data-testid="stSidebar"] [data-testid="stButton"]>button{min-height:43px;justify-content:flex-start;padding-inline:14px;}
+[data-testid="stSidebar"] [data-testid="stButton"]>button[data-testid="stBaseButton-secondary"]{
+  background:transparent!important;border-color:transparent!important;
+}
+[data-testid="stSidebar"] [data-testid="stButton"]>button[data-testid="stBaseButton-secondary"]:hover{
+  background:#203651!important;border-color:#36516f!important;
+}
+/* Inputs, labels, dropdowns, calendar and uploaders. */
+[data-testid="stTextInput"] input,[data-testid="stTextArea"] textarea,
+[data-testid="stNumberInput"] input,[data-testid="stDateInput"] input{
+  text-align:right;direction:rtl;color:var(--gafi-text)!important;caret-color:var(--gafi-teal);
+}
+[data-baseweb="input"],[data-baseweb="base-input"],[data-baseweb="textarea"],
+[data-baseweb="select"]>div{
+  background:var(--gafi-input)!important;border-color:var(--gafi-border)!important;
+  color:var(--gafi-text)!important;border-radius:9px!important;
+}
+[data-baseweb="input"] input,[data-baseweb="textarea"] textarea,
+[data-baseweb="select"] input,[data-baseweb="select"] span,[data-baseweb="select"] div{
+  color:var(--gafi-text)!important;
+}
+[data-baseweb="select"] svg,[data-baseweb="input"] svg{color:var(--gafi-muted)!important;}
+input::placeholder,textarea::placeholder{color:#a2b3c7!important;opacity:1!important;}
+[data-baseweb="input"]:focus-within,[data-baseweb="textarea"]:focus-within,
+[data-baseweb="select"]>div:focus-within{border-color:var(--gafi-teal)!important;box-shadow:0 0 0 1px #51d8c9!important;}
+[data-baseweb="popover"],[data-baseweb="menu"],[data-baseweb="calendar"],[role="listbox"]{
+  background:#172940!important;color:var(--gafi-text)!important;direction:rtl;
+}
+[data-baseweb="popover"] [role="option"],[data-baseweb="menu"] li{color:var(--gafi-text)!important;}
+[data-baseweb="popover"] [role="option"]:hover,[data-baseweb="menu"] li:hover{background:#25415c!important;}
+[data-testid="stFileUploaderDropzone"]{background:var(--gafi-input)!important;border:1px dashed #4b6a88;border-radius:12px;}
+[data-testid="stFileUploaderDropzone"] small,[data-testid="stFileUploaderDropzone"] span{color:var(--gafi-muted)!important;}
+[data-testid="stFileUploaderDropzone"] button{background:#1c2e46!important;color:var(--gafi-text)!important;border-color:#36516f!important;}
+[data-testid="stProgress"] p{color:var(--gafi-text)!important;font-weight:650;}
+[data-testid="stProgress"] [role="progressbar"]{background:#293c54!important;}
+[data-testid="stProgress"] [role="progressbar"]>div{background:#28b4a6!important;}
+/* Status messages stay legible under either saved browser theme. */
+[data-testid="stAlertContainer"]{border-radius:10px!important;border:1px solid #39526e;}
+[data-testid="stAlertContainer"] [data-testid="stMarkdownContainer"] p{color:inherit!important;opacity:1!important;}
+[data-testid="stAlertContainer"][kind="info"],[data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]){background:#152d48!important;color:#dbeeff!important;}
+[data-testid="stAlertContainer"][kind="success"],[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]){background:#123c35!important;color:#ccf5e5!important;}
+[data-testid="stAlertContainer"][kind="warning"],[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]){background:#44351d!important;color:#ffebbd!important;}
+[data-testid="stAlertContainer"][kind="error"],[data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]){background:#452536!important;color:#ffdae0!important;}
+[data-testid="stAlertContainer"] svg{color:inherit!important;}
+[data-testid="stDataFrame"]{border:1px solid var(--gafi-border);border-radius:10px;overflow:hidden;}
+hr{border-color:var(--gafi-border)!important;}
+a{color:#69dfd0!important;}
+@media(max-width:700px){
+  [data-testid="stMainBlockContainer"],.block-container{padding-inline:1rem;padding-top:1.5rem;}
+  [data-testid="stMetric"]{min-height:90px;padding:12px;}
+}
 </style>""",unsafe_allow_html=True)
 
 # Streamlit emits a visible missing-secrets warning even when caught; avoid reading
