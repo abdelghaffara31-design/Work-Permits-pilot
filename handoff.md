@@ -1,11 +1,11 @@
-# Handoff — GAFI Work Permits Pilot v0.1.0
+# Handoff — GAFI Work Permits Pilot v0.2.0
 - app.py: Streamlit RTL UI, authentication, conditional workflow, Excel, archives, deadlines, user management.
 - gafi/domain.py: canonical services, role lists, business rules, model and relational schema.
 - gafi/storage.py: SQLite and signed Apps Script adapter; atomic request numbering, revisions and audit.
 - gafi/excel.py: import/template; passport cells must be text.
 - gafi/templates.py: DOCX selection, token replacement, repeated group rows, ZIP output.
 - google_gateway/Code.gs: setup, HMAC request checks, lock, batched mutations. schema.json: normalized storage.
-- master_forms/: sanitized, draft tokenized templates; official nonshare extract and renew pending.
+- master_forms/: 15 tokenized copies of original source Word forms; fixed-duration, prestart extract/renew, and nonshare employee letters pending. Read CHANGELOG_AR.md.
 - Preserve request ID, person IDs, audit log and revision semantics when migrating storage.
 - Next task: receive the two actual recommendation letters, tokenize and verify typography and logic with test data, then test Google deployment and workflows with five accounts.
 - Confirm pending calculation assumptions in README_AR.md before production. No deployment to external services occurred.

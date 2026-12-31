@@ -96,6 +96,13 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,[role="combobox"
 [data-testid="stSidebar"] [data-testid="stButton"]>button[data-testid="stBaseButton-secondary"]:hover{
   background:#203651!important;border-color:#36516f!important;
 }
+/* Native RTL controls need space between the marker and its label. */
+[data-testid="stCheckbox"] label,[data-testid="stRadio"] label{
+  gap:.7rem!important;column-gap:.7rem!important;align-items:center!important;
+}
+[data-testid="stCheckbox"] label>div:last-child,[data-testid="stRadio"] label>div:last-child{
+  margin-inline-start:.18rem!important;
+}
 /* Inputs, labels, dropdowns, calendar and uploaders. */
 [data-testid="stTextInput"] input,[data-testid="stTextArea"] textarea,
 [data-testid="stNumberInput"] input,[data-testid="stDateInput"] input{
@@ -207,8 +214,8 @@ user["role"]=current["role"]
 user["display_name"]=current["display_name"]
 def go(page):ss.page=page;st.rerun()
 def new(d=None):
-    ss.draft=d or new_request(user);ss.epoch=ss.get("epoch",0)+1;ss.step=0;ss.pop("pending_save",None);ss.page="new";st.rerun()
-def load_request(row):new(json.loads(row["payload_json"]))
+    ss.draft=d or new_request(user);ss.epoch=ss.get("epoch",0)+1;ss.step=0;ss.pop("pending_save",None);ss.pop("company_restored",None);ss.page="new";st.rerun()
+def load_request(row):new(hydrate_request(json.loads(row["payload_json"]),user))
 def k(name):return f"v{ss.epoch}_{name}"
 def text(obj,field,caption,prefix="",help=None):
     obj[field]=st.text_input(caption,value=str(obj.get(field,"") or ""),key=k(prefix+field),help=help);return obj[field]
@@ -225,6 +232,12 @@ def message(s):ss.flash=s
 def save(d,status=None):
     if not d["company"].get("name","").strip():st.warning("سجل اسم الشركة قبل حفظ الطلب.");return False
     if not date(d.get("request_date")):st.error("تاريخ الطلب غير صحيح.");return False
+    target=status or d.get("status","مسودة")
+    if target!="مسودة":
+        errs,_=review(d,data(True)["Foreigners"])
+        if errs:
+            for e in errs:st.error(e)
+            return False
     if status:d["status"]=status
     # Reuse the SAME operation identifier in case of timeout; server commits idempotently.
     pending=ss.get("pending_save")
@@ -282,8 +295,10 @@ def screen_company(d):
     if existing:
         row=st.selectbox("استرجاع شركة مسجلة (اختياري)",[None]+existing,format_func=lambda r:r["name"] if r else "شركة جديدة",key=k("company_lookup"))
         if row and st.button("استرجاع بيانات الشركة",key=k("lookup_btn")):
-            for key in c:c[key]=row.get(key,"")
+            source=restore_company(d,row,data(True)["Requests"])
+            ss.company_restored=source or "بيانات الشركة الأساسية"
             ss.epoch+=1;st.rerun()
+    if ss.get("company_restored"):st.success("تم الاسترجاع؛ مصدر آخر كشف: "+ss.pop("company_restored")+" — راجع القيم المسترجعة قبل الحفظ.")
     old=c.get("name","")
     text(c,"name","اسم الشركة")
     if norm(old)!=norm(c["name"]) and old:c["id"]=""
@@ -295,8 +310,11 @@ def screen_company(d):
             for p in d["people"]:
                 if p.get("job") not in roles(d):p["job"]=""
     if d["law"]=="159" and c["shape"]=="شخص واحد":select(c,"owner_type","نوع مالك الشركة",["","طبيعي","اعتباري"])
-    dt_field(c,"founded","تاريخ تأسيس الشركة")
-    if d["law"]=="72":select(c,"system","نظام الشركة",list(SYSTEMS),display=lambda x:SYSTEMS[x])
+    if d["law"]=="159":dt_field(c,"founded","تاريخ تأسيس الشركة")
+    if d["law"]=="72":
+        c["founded"]=""
+        select(c,"system","نظام الشركة",list(SYSTEMS),display=lambda x:SYSTEMS[x])
+        if not is_ns(d):select(d,"started","هل بدأت الشركة النشاط؟",["","نعم","لا"])
     if requires_address(d):text(c,"address","عنوان الشركة / موقع ممارسة النشاط")
     if is_ns(d):text(c,"activity","نشاط الشركة تفصيليًا")
 def screen_people(d):
@@ -319,14 +337,30 @@ def screen_people(d):
             a,b=st.columns(2)
             with a:
                 if d["law"]=="159" or is_ns(d):select(p,"job","الصفة",[""]+roles(d),prefix+d["company"]["shape"]+"_")
+                elif d["law"]=="72" and d.get("started")=="لا":
+                    select(p,"job","الوظيفة قبل بدء النشاط",[""]+PRESTART_JOBS,prefix+"prestart_")
                 else:text(p,"job","الوظيفة",prefix)
             with b:text(p,"passport","رقم جواز السفر",prefix)
-            if is_recruit(d) and len(d["people"])==1:text(p,"arabic_name","الاسم بالعربية (إن لزم)",prefix)
+            if d["law"]=="159":
+                if p.get("name") and len(identity_name(p["name"]).split())<4:st.caption("يفضل الاسم الرباعي إن وُجد في جواز السفر.")
+                issues,exact=identity_conflicts(p,data()["Foreigners"])
+                if issues:
+                    for issue in issues:st.warning(issue)
+                    identity_fp=stable("identity-check",*identity_key(p))
+                    if p.get("identity_fingerprint")!=identity_fp:
+                        p["identity_confirmed"]="";p["identity_reason"]="";p["identity_fingerprint"]=identity_fp
+                    yn(p,"identity_confirmed","هل تحققت من الهوية طبقًا للمستندات؟",prefix+identity_fp+"_")
+                    if p.get("identity_confirmed")=="نعم":text(p,"identity_reason","سبب اختلاف البيانات",prefix+identity_fp+"_")
+                elif exact:st.success("الاسم والجنسية والجواز يطابقون سجلًا سابقًا.")
+                else:
+                    p["identity_confirmed"]="";p["identity_reason"]=""
+            if is_recruit(d) and len(d["people"])==1:text(p,"arabic_name","الاسم باللغة العربية طبقًا للمستند",prefix)
             if is_ns(d):dt_field(p,"passport_expiry","انتهاء جواز السفر",prefix)
             if is_renew(d):
                 a,b=st.columns(2)
                 with a:text(p,"previous_license","رقم ترخيص العمل السابق",prefix)
                 with b:dt_field(p,"previous_expiry","تاريخ انتهاء الترخيص",prefix)
+                text(p,"previous_license_secondary","رقم الترخيص الثاني على الكارت (إن وجد)",prefix)
             if st.button("حذف السجل",key=k(prefix+"delete")):
                 d["people"].pop(i)
                 if not d["people"]:d["people"]=[empty_person()]
@@ -354,15 +388,20 @@ def per_person_checks(d):
             if d["law"]=="159" or s in ("proceed","extend","extract","ns_extract","ns_renew"):
                 select(p,"security","الموقف الأمني (الاستعلام خارج البرنامج)",SECURITY,prefix)
                 if p["security"] in ("رقم صادر","موافقة نهائية"):
-                    text(p,"security_ref","الرقم / المرجع الأمني",prefix)
                     dt_field(p,"security_date","تاريخ ورود النتيجة",prefix)
             if d["law"]=="159" and ("فلسطين" in p["nationality"] or "عراق" in p["nationality"]):
                 yn(p,"annual","استيفاء لجنة الموقف التنفيذي السنوية والموافقة الأمنية؟",prefix)
+            if d["law"]=="72" and s=="extract" and len(clean_persons(d))==1:
+                dt_field(p,"proceed_letter_date","تاريخ توصية السير السابقة (إن وجدت)",prefix)
             if d["law"]=="72" and s in ("proceed","extend"):
-                dt_field(p,"first_start","تاريخ بداية المهلة الأولى",prefix)
-                if s=="extend":yn(p,"prior_extended","هل سبق مد المهلة في الدورة الحالية؟",prefix)
+                dt_field(p,"first_start","تاريخ بداية المهلة الأولى (اختياري)",prefix)
+                if s=="extend":
+                    yn(p,"prior_extended","هل سبق مد المهلة في الدورة الحالية؟",prefix)
+                    dt_field(p,"deadline_start","تاريخ بداية المد الفعلي لدى القوى العاملة (اختياري)",prefix)
+                else:dt_field(p,"deadline_start","بداية المهلة الفعلية لدى القوى العاملة (اختياري)",prefix)
                 dd=deadline(p,s)
-                if dd["end"]:st.info("بداية المرحلة: "+dd["start"]+" — نهايتها: "+dd["end"])
+                if dd["end"]:st.info("تاريخ استرشادي — بداية المرحلة: "+dd["start"]+" — نهايتها: "+dd["end"])
+                st.caption("التاريخ لا يمنع تقديم مد المهلة مبكرًا؛ راجع الموعد الفعلي لدى القوى العاملة.")
             if is_ns(d):
                 yn(p,"ownership_clear","إثبات عدم المساهمة/الشراكة أو تمثيل شخصية اعتبارية؟",prefix)
                 yn(p,"management_right","إثبات حق الإدارة والتوقيع؟",prefix)
@@ -377,7 +416,19 @@ def screen_checks(d):
         a,b=st.columns(2)
         with a:text(d,"capital","رأس المال المسدد")
         with b:select(d,"capital_currency","عملة رأس المال",["USD","EGP"],display=lambda x:"دولار أمريكي" if x=="USD" else "جنيه مصري")
-        if d["capital_currency"]=="EGP":text(d,"fx_egp_per_usd","سعر الصرف المعتمد جنيه / دولار")
+        if d["capital_currency"]=="EGP":
+            st.link_button("التحقق من أسعار الصرف — البنك المركزي المصري","https://www.cbe.org.eg/en/economic-research/statistics/exchange-rates/historical-data")
+            a,b=st.columns(2)
+            with a:text(d,"fx_egp_per_usd","سعر الدولار المعتمد بالجنيه")
+            with b:dt_field(d,"fx_date","تاريخ سعر الصرف المعتمد")
+            text(d,"fx_source","مصدر السعر (البنك / المستند المعتمد)")
+            converted=capital_usd159(d)
+            st.metric("رأس المال المعادل بالدولار",f"{converted:,.2f} USD" if converted is not None else "—")
+            # Tie confirmation to observed capital, rate, date and source, not a stale checkbox.
+            fingerprint=json.dumps([d.get(x,"") for x in ("capital","fx_egp_per_usd","fx_date","fx_source")],ensure_ascii=False)
+            if d.get("fx_fingerprint")!=fingerprint:d["fx_confirmed"]="";d["fx_fingerprint"]=fingerprint
+            checked=st.checkbox("تحققت من سعر الصرف طبقًا للمصدر المعتمد",value=d.get("fx_confirmed")=="نعم",key=k("fx_verified_"+stable("fx",fingerprint)))
+            d["fx_confirmed"]="نعم" if checked else "لا"
         text(d,"used_permits","عدد التراخيص الحالية")
         limit=cap159(d);used=num(d.get("used_permits"));a,b=st.columns(2);a.metric("الحد الأقصى المبدئي","—" if limit is None else limit);b.metric("المتبقي","—" if limit is None or used is None else int(max(0,limit-used)))
         f=date(c.get("founded"));r=date(d["request_date"])
@@ -407,9 +458,13 @@ def screen_checks(d):
             dt_field(d,"social_date","تاريخ برنت التأمينات");dt_field(d,"company_end","انتهاء مدة الشركة");dt_field(d,"register_date","تاريخ إصدار مستخرج السجل");dt_field(d,"register_renewal","تاريخ تجديد السجل");text(d,"possession","سند الحيازة ومدته")
     else:
         if s in ("recruit","recruit_fixed","extract","renew"):
-            yn(d,"started","هل بدأت الشركة النشاط؟");yn(d,"social","هل يوجد بيان تأمينات؟");yn(d,"wages","هل يوجد كشف العمالة والأجور؟")
-            if d["started"]=="لا":yn(d,"executive","هل توجد لجنة موقف تنفيذي؟")
-            wage_fields(d)
+            if d.get("started")=="نعم":
+                yn(d,"social","هل يوجد بيان تأمينات حديث؟");yn(d,"wages","هل يوجد كشف العمالة والأجور؟")
+                if s in ("extract","renew"):dt_field(d,"social_date","تاريخ بيان التأمينات")
+                wage_fields(d)
+            else:
+                select(d,"executive","هل توجد لجنة إثبات الجدية عند اللزوم؟",["","نعم","لا","غير منطبق"],display=lambda x:"معفاة من الشرط وفق الضوابط" if x=="غير منطبق" else x or "اختر")
+                st.info("قبل بدء النشاط: الوظائف المحددة فقط؛ لا تطبق نسب العمالة والأجور في هذه المرحلة.")
         if s=="recruit_fixed":
             dt_field(d,"duration_start","بداية مدة الاستقدام");dt_field(d,"duration_end","نهاية مدة الاستقدام")
         if s in ("proceed","extend"):
@@ -422,7 +477,7 @@ def screen_review(d):
     a,b,c=st.columns(3);a.metric("القانون",d["law"]);b.metric("عدد الأجانب",len(clean_persons(d)));c.metric("مراجعة الطلب",d["status"])
     st.write("**الشركة:**",d["company"]["name"]);st.write("**الخدمة:**",label(d))
     st.dataframe([{"الاسم":p["name"],"الجنسية":p["nationality"],"الصفة / الوظيفة":p["job"],"رقم الجواز":p["passport"],"الأمن":p["security"]} for p in clean_persons(d)],hide_index=True,use_container_width=True)
-    err,warn=review(d)
+    err,warn=review(d,data()["Foreigners"])
     for x in err:st.error(x)
     for x in warn:st.warning(x)
     if not err:st.success("اجتاز الطلب قواعد المراجعة المبرمجة مبدئيًا.")
@@ -435,7 +490,7 @@ def screen_review(d):
         else:st.warning("قالب قيد الاستكمال: "+file)
     if not entries:st.info("القالب يحدد عند استكمال البيانات.")
     missing=not entries or any(not (BASE/f).is_file() for f,_ in entries)
-    if st.button("حفظ الطلب",type="primary",key=k("save_review")):
+    if st.button("حفظ الطلب",type="primary",key=k("save_review"),disabled=bool(err and d["status"]!="مسودة")):
         if save(d):st.rerun()
     if not err and not missing:
         if not d["request_no"]:st.info("احفظ الطلب أولًا لتخصيص الرقم التلقائي.")
@@ -465,23 +520,21 @@ def wizard():
     if ss.step in (1,2,3) and b.button("حفظ مسودة",key=k("draft_save"),use_container_width=True):
         if save(d,"مسودة"):st.rerun()
     if ss.step<4 and c.button("التالي",type="primary",key=k("next"),use_container_width=True):
-        if ss.step==1:
-            if not d["company"]["name"].strip():st.error("أدخل اسم الشركة.");return
-            if not d["company"]["shape"]:st.error("اختر الشكل القانوني.");return
-            if requires_address(d) and not d["company"]["address"].strip():st.error("عنوان الشركة مطلوب لهذه الخدمة.");return
-            if is_ns(d) and not d["company"]["activity"].strip():st.error("نشاط الشركة مطلوب.");return
-        if ss.step==2:
-            errs=basic_errors(d)
-            if errs:
-                for e in errs:st.error(e)
-                return
+        errors=[]
+        if ss.step==0 and d.get("service") not in SERVICES.get(d.get("law"),{}):errors=["اختر القانون والخدمة."]
+        elif ss.step==1:errors=company_errors(d)
+        elif ss.step==2:errors=person_errors(d)+identity_errors(d,data(True)["Foreigners"])
+        elif ss.step==3:errors,_=review(d,data(True)["Foreigners"])
+        if errors:
+            for e in errors:st.error(e)
+            return
         ss.step+=1;st.rerun()
 def deadlines_page():
     st.title("متابعة المهل والاستعلامات")
     snap=data();requests={r["id"]:r for r in snap["Requests"]};persons={r["id"]:r for r in snap["Request_Persons"]}
     latest={}
     for r in snap["Deadlines"]:
-        if r["is_active"]!="1" or not r["end"]:continue
+        if r["is_active"]!="1":continue
         # Keep one latest stage per worker/cycle.
         prior=latest.get(r["cycle_id"])
         if prior is None or int(r["stage"])>int(prior["stage"]):latest[r["cycle_id"]]=r
@@ -489,17 +542,17 @@ def deadlines_page():
     for r in sorted(latest.values(),key=lambda x:x["end"]):
         req=requests.get(r["request_id"]);p=persons.get(r["request_person_id"])
         if not req or not p:continue
-        expired=r["end"]<=today();approved=r["security_status"]=="موافقة نهائية"
-        state="وردت الموافقة" if approved else ("انتهت — إعادة الدورة" if expired and r["stage"]=="2" else "انتهت — إمكانية المد" if expired else "مهلة سارية")
+        expired=bool(r["end"] and r["end"]<=today());approved=r["security_status"]=="موافقة نهائية"
+        state="وردت الموافقة" if approved else ("انتهت — إعادة الدورة" if expired and r["stage"]=="2" else "انتهت — إمكانية المد" if expired else "مهلة سارية" if r["end"] else "التاريخ غير محدد")
         with st.container(border=True):
             st.write(f"**{p['name']} — {req['company_name']}**")
             st.caption(f"{req['request_no']} — المرحلة {r['stage']} — بداية {r['start']} — نهاية {r['end']} — {state}")
             a,b=st.columns(2)
             if a.button("فتح الطلب",key="dl_"+r["id"]):load_request(req)
-            if expired and not approved and r["stage"]=="1" and b.button("بدء طلب مد مهلة",key="ext_"+r["id"]):
-                old=json.loads(req["payload_json"]);nd=new_request(user);nd["law"]="72";nd["service"]="extend";nd["term"]="6";nd["company"]=old["company"].copy();nd["related_request_id"]=req["id"]
+            if not approved and r["stage"]=="1" and b.button("بدء طلب مد مهلة",key="ext_"+r["id"]):
+                old=json.loads(req["payload_json"]);nd=new_request(user);nd["law"]="72";nd["service"]="extend";nd["term"]="6";nd["company"]=old["company"].copy();nd["started"]=old.get("started","");nd["recruit_approval"]=old.get("recruit_approval","");nd["exempt"]=old.get("exempt","");nd["security_proof"]=old.get("security_proof","");nd["related_request_id"]=req["id"]
                 original=next((q for q in old["people"] if req["id"]+":"+q["id"]==r["request_person_id"]),None)
-                pp=(original or empty_person()).copy();pp.update(id=uid(),first_start=r["first_start"],cycle_id=r["cycle_id"],prior_extended="لا",security="لم يرد")
+                pp=(original or empty_person()).copy();pp.update(id=uid(),first_start=r["first_start"],cycle_id=r["cycle_id"],prior_extended="لا",security="لم يرد",deadline_start="")
                 nd["people"]=[pp];new(nd)
 def users_page():
     if user["role"]!="admin":st.error("غير مصرح.");return

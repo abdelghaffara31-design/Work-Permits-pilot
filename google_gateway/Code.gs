@@ -49,7 +49,8 @@ function prepare_(snapshot,p){
   const changes={};
   for(const t of allowed){if(p.rows[t]&&p.rows[t].length)changes[t]=p.rows[t].map(r=>clean_(t,r));}
   if(!changes.Requests||changes.Requests.length!==1||changes.Requests[0].id!==p.request_id)throw Error('Invalid request row.');
-  for(const dl of (changes.Deadlines||[])){if(dl.stage==='2'&&dl.first_start&&snapshot.Deadlines.some(x=>x.cycle_id===dl.cycle_id&&x.stage==='2'&&x.is_active==='1'&&x.request_id!==p.request_id))conflict_('سبق تسجيل مد مهلة لهذه الدورة.');}
+  for(const dl of (changes.Deadlines||[])){if(dl.stage==='2'&&dl.cycle_id&&snapshot.Deadlines.some(x=>x.cycle_id===dl.cycle_id&&x.stage==='2'&&x.is_active==='1'&&x.request_id!==p.request_id))conflict_('سبق تسجيل مد مهلة لهذه الدورة.');}
+  if(changes.Foreigners){changes.Foreigners=changes.Foreigners.filter(f=>{const old=snapshot.Foreigners.find(x=>x.id===f.id);return !old||[old.name,old.nationality,old.passport].join('|').trim().toLowerCase()===[f.name,f.nationality,f.passport].join('|').trim().toLowerCase();});}
   const r=changes.Requests[0];r.revision=String(exp+1);r.request_no=old?old.request_no:nextNo_(snapshot.Requests,r.request_date.slice(0,4));r.updated_at=now;
   if(old){r.created_at=old.created_at;r.employee_id=old.employee_id;r.employee_name=old.employee_name;}
   const d=JSON.parse(r.payload_json);Object.assign(d,{request_no:r.request_no,revision:exp+1,created_at:r.created_at,employee_id:r.employee_id,employee_name:r.employee_name});r.payload_json=JSON.stringify(d);

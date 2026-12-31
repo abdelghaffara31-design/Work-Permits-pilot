@@ -1,6 +1,5 @@
-# تقرير اختبارات النسخة 0.1.0
-- 10 اختبارات Python ناجحة: المصادقة، حدود رأس مال 159 والقوائم، الحقول المشروطة، Excel لـ25 سجلًا وحماية الأصفار، الوزن النسبي، المهل، ربط جميع القوالب الـ16، توليد خطاب جماعي لـ25 عاملًا، تزامن خمسة عمليات حفظ، منع تعارض التعديلات وتكرار المد.
-- البيانات المستخدمة افتراضية. هذا ليس اختبار مطابقة قانونية أو تدقيق أمني.
-- لا يوجد اتصال حي بـGoogle Sheets حتى إعداد حسابات المستخدم. لا توجد تجربة أداء إنتاجية أو EXE حتى الآن.
-- اختبار الواجهة بأداة Streamlit AppTest: بدأ التطبيق، تسجيل الدخول، طلب 159 جديد، بيانات الشركة والأجنبي، رأس المال والأمن، الحفظ برقم تلقائي، ثم تجهيز ZIP يحتوي Word؛ نجاح. تم أيضًا تصحيح تحذير الإعدادات في الوضع المحلي والتأكد من بدء التطبيق بلا خطأ.
-- فحص JavaScript الخاص ببوابة Apps Script باستخدام Node: اجتاز الفحص النحوي، لا يُعد اختبار تشغيل Google.
+# Test report — 0.2.0
+- 15 unit/regression tests passed: original 159 thresholds, roles, authentication, conditional fields, import 25 workers, weight, deadline/advisory dates and no third extension, 15 template renders with all tokens resolved, 25-person group generation, concurrency/revision/idempotency, extension conflict, prestart jobs / zero-worker and wage gating, documented EGP conversion, retrieval, identity checks, required fields.
+- Streamlit AppTest verified company/person gate, labor and currency review gates, request saving and Word generation. AppTest showed stale-widget state when driving two successive wizard transitions through the same harness session; isolated gate checks passed. Browser visual confirmation of updated checkbox spacing remains pending.
+- Node syntax check of Apps Script passed. Google shared database not deployed or live-tested here.
+- Word review: 15 filled templates exported via headless LibreOffice and checked for text/tokens/layout; old source Word files use manual whitespace and may paginate differently in Microsoft Word. Removed old duplicated personal-data image embedded in group renewal, kept editable body and table; removed excess empty spacer paragraphs where source conversion produced empty pages. Real output should be proofread in Microsoft Word and checked against current approved originals.

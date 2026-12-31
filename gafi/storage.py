@@ -3,7 +3,7 @@ from __future__ import annotations
 import json, sqlite3, pathlib, hmac, hashlib, time, urllib.request, urllib.error
 from copy import deepcopy
 from contextlib import closing
-from .domain import SCHEMA, uid, stamp, by_row, normalize_request
+from .domain import SCHEMA, uid, stamp, by_row, normalize_request, review, identity_key, stable
 CHILDREN=("Request_Persons","Security_Status","Work_Permits","Deadlines")
 class Conflict(RuntimeError):pass
 class StorageError(RuntimeError):pass
@@ -29,7 +29,10 @@ def prepare_changes(snapshot, payload):
     if (int(current["revision"]) if current else 0)!=expected:raise Conflict("تم تعديل الطلب بواسطة موظف آخر. أعد فتح الطلب قبل الحفظ.")
     changes={t:[clean(t,r) for r in rs] for t,rs in payload["rows"].items() if t in SCHEMA and rs}
     for dl in changes.get("Deadlines",[]):
-        if dl["stage"]=="2" and dl["first_start"] and any(x["cycle_id"]==dl["cycle_id"] and x["stage"]=="2" and x["is_active"]=="1" and x["request_id"]!=rid for x in snapshot["Deadlines"]):raise Conflict("سبق تسجيل مد مهلة لهذه الدورة.")
+        if dl["stage"]=="2" and dl["cycle_id"] and any(x["cycle_id"]==dl["cycle_id"] and x["stage"]=="2" and x["is_active"]=="1" and x["request_id"]!=rid for x in snapshot["Deadlines"]):raise Conflict("سبق تسجيل مد مهلة لهذه الدورة.")
+    # Do not let a draft or an identity variant overwrite a previously recorded passport identity.
+    if "Foreigners" in changes:
+        changes["Foreigners"]=[f for f in changes["Foreigners"] if not (find(snapshot["Foreigners"],f["id"]) and identity_key(find(snapshot["Foreigners"],f["id"]))!=identity_key(f))]
     r=changes["Requests"][0];r["revision"]=str(expected+1);r["request_no"]=current["request_no"] if current else next_number(snapshot["Requests"],r["request_date"][:4]);r["updated_at"]=now
     if current:r["created_at"]=current["created_at"];r["employee_id"]=current["employee_id"];r["employee_name"]=current["employee_name"]
     d=json.loads(r["payload_json"]);d.update(request_no=r["request_no"],revision=expected+1,created_at=r["created_at"],employee_id=r["employee_id"],employee_name=r["employee_name"]);r["payload_json"]=json.dumps(d,ensure_ascii=False,separators=(",",":"))
@@ -81,7 +84,18 @@ class SheetsStore:
     def snapshot(self):return self.call("snapshot")
     def transact(self,payload):return self.call("commit",payload)
 def save_request(repo,d,user,op_id=None):
-    d=normalize_request(deepcopy(d));rows=by_row(d,user)
+    d=normalize_request(deepcopy(d))
+    if d.get("status")!="مسودة":
+        errors,_=review(d,repo.snapshot()["Foreigners"])
+        if errors:raise StorageError("؛ ".join(errors))
+    if d["law"]=="72" and d["service"]=="extend":
+        previous=repo.snapshot()["Deadlines"]
+        for p in d["people"]:
+            if p.get("cycle_id") or p.get("first_start"):continue
+            fid=stable("foreigner",p.get("nationality"),p.get("passport"))
+            matching=[r for r in previous if r["company_id"]==d["company"]["id"] and r["foreigner_id"]==fid and r["stage"]=="1" and r["is_active"]=="1"]
+            if matching:p["cycle_id"]=matching[-1]["cycle_id"]
+    rows=by_row(d,user)
     p=dict(kind="request",op_id=op_id or uid(),request_id=d["id"],expected_revision=d["revision"],actor={"id":user["id"],"display_name":user["display_name"]},rows=rows)
     result=repo.transact(p)
     return json.loads(result["payload_json"])
